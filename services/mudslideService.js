@@ -53,6 +53,8 @@ function spawnBudget(startedAt) {
 // Baileys' own connect/query timeouts passed via mudslide's --connect-timeout/--query-timeout — both stay under OPERATION_TIMEOUT_MS so mudslide's own timeout handling gets a chance to produce a real diagnostic before our outer kill does. Query timeout is sized off real round-trip samples over our residential proxy (500-1450ms observed, 5s leaves ~3-4x headroom); every query (device-list usync, live-check's onWhatsApp, prekey/session fetches) happens before the message is actually written to the wire, so failing fast here is safe, not ambiguous. Connect timeout has no equivalent real data behind it yet — mudslide's own unmodified 3000ms default was previously found too tight for this proxy, so 2000ms is a deliberate bet, not a measured value.
 const MUDSLIDE_CONNECT_TIMEOUT_MS = 2000;
 const MUDSLIDE_QUERY_TIMEOUT_MS = 5000;
+// getGroups' groupFetchAllParticipating() bundles every group's full participant list into one IQ response — accounts in many groups routinely blow past the 5s default, so it gets its own, longer budget (see runMudslide's queryTimeoutMs option).
+const MUDSLIDE_GROUPS_QUERY_TIMEOUT_MS = 20000;
 
 // Exact text our mudslide fork prints when Baileys itself reports a loggedOut disconnect (e.g. during `me`) — real, captured process output, genuinely detected here, distinct from the two places elsewhere in this file that self-assign 'device_unlinked' directly (the local-file pre-check, and the NOT_REGISTERED_MARKER remap below) without mudslide ever printing this text.
 const DEVICE_UNLINKED_MARKER = 'Device unlinked from WhatsApp';
@@ -434,13 +436,13 @@ function diagnoseConnectivityFailureWrapper(fn, action) {
 // — action is the higher-level operation name (e.g. 'sendMessage') for the notification email's
 // subject, so a busy account's per-recipient label doesn't leak into "Action:" there. Defaults to
 // label for any caller that genuinely has nothing more specific to say.
-async function runMudslide(args, timeoutMs, userDir, token, label = 'mudslide', action = label, signal) {
+async function runMudslide(args, timeoutMs, userDir, token, label = 'mudslide', action = label, signal, { queryTimeoutMs = MUDSLIDE_QUERY_TIMEOUT_MS } = {}) {
   const confPath = (userDir && token) ? await proxyConfPath(userDir, token) : null;
   const useProxy = confPath && CONFIG.PROXYCHAINS_PATH;
   const bin  = useProxy ? CONFIG.PROXYCHAINS_PATH : CONFIG.MUDSLIDE_PATH;
   const mudslideArgs = [
     '--connect-timeout', String(MUDSLIDE_CONNECT_TIMEOUT_MS),
-    '--query-timeout', String(MUDSLIDE_QUERY_TIMEOUT_MS),
+    '--query-timeout', String(queryTimeoutMs),
     ...args
   ];
   const argv = useProxy ? ['-f', confPath, CONFIG.MUDSLIDE_PATH, ...mudslideArgs] : mudslideArgs;
@@ -732,7 +734,7 @@ async function sendMedia(userDir, token, to, mediaPath, caption = '', signal) {
 async function getGroups(userDir, token, signal) {
   // signal only gates withSession's early-bail while queued — not forwarded to runMudslide/spawn, same reasoning as confirmWhatsappIsActuallyConnected above.
   return withSession(userDir, token, async (credPath, timeoutMs) => {
-    const output = await runMudslide(['-c', credPath, 'groups'], timeoutMs, userDir, token, 'groups', 'getGroups');
+    const output = await runMudslide(['-c', credPath, 'groups'], timeoutMs, userDir, token, 'groups', 'getGroups', undefined, { queryTimeoutMs: MUDSLIDE_GROUPS_QUERY_TIMEOUT_MS });
 
     try {
       const parsed = JSON.parse(output);
